@@ -2,6 +2,18 @@
 
 A local Python app that turns a monthly Revolut Excel statement into a spending report. It adds purchases to a yearly Excel workbook and remembers vendor tags between imports.
 
+## Run on Windows
+
+From the project folder in PowerShell, use Python 3.11 or newer.
+
+```powershell
+python -m venv .venv
+.\.venv\Scripts\python.exe -m pip install -r requirements.txt
+.\.venv\Scripts\python.exe app.py
+```
+
+Choose a statement and a report folder, then select **Review transactions**. Close the report in Excel before saving another import to it.
+
 ## Monthly workflow
 
 1. Open the app and choose a Revolut `.xlsx` statement using the file picker.
@@ -18,10 +30,10 @@ Use the sign of `Amount` regardless of transaction type or state. Negative amoun
 
 ## Split transactions
 
-1. Select **Split** to widen the processing window to the right and move the current transaction into the split stash. The next transaction appears in the main pane and the stash panel collapses.
+1. Select **Split** to widen the processing window to the right and move the current transaction into the split stash. The next transaction appears in the main pane. Collapse the panel whenever you like, or continue processing to collapse it automatically.
 2. Keep processing transactions while the stash remains open. A visible **Split stash** button shows the item count and reopens the right panel. **Add to split** moves the current transaction into the same stash and advances the queue. Ordinary saves and drops can continue between additions.
 3. The panel lists each stashed transaction with its signed amount and shows the net amount. Use one currency per split. A removed item returns to the processing queue. Canceling the split returns all its items to the queue.
-4. Choose one main tag and any additional tags for the split. Enter a description or keep the description of the transaction that started it. **Finish split** queues one Excel row with the starting transaction's date and the combined amount. The tag choices apply to this row.
+4. Choose one main tag and any additional tags for the split. Enter a description or keep the first stashed transaction's description. **Finish split** queues one Excel row with the date of the first remaining item and the combined amount. The tag choices apply to this row.
 
 Calculate spending as the negative of the sum of the original signed amounts. For example, a payment of −120 RON and a reimbursement of +40 RON produce a single spending row for 80 RON. Fully reimbursed splits show zero. A net credit is saved as a negative spending amount and reduces the totals. The individual source rows stay linked to the combined row for duplicate detection.
 
@@ -31,7 +43,7 @@ Create a workbook such as `spending-2026.xlsx` and add month sheets as needed, n
 
 | Column | Content |
 | --- | --- |
-| Date | Transaction date or the starting transaction's date for a split, stored as an Excel date |
+| Date | Transaction date or the first remaining split item's date, stored as an Excel date |
 | Description | Original Revolut description or the split description |
 | Amount | Spending amount, net of incoming amounts for a split |
 | Main Tag | One required spending category, such as Coffee, Food, Beer, or Transport |
@@ -53,6 +65,7 @@ For workbooks with multiple currencies, use a currency selector on each analysis
 
 - Match vendor descriptions after trimming and collapsing whitespace and ignoring case. Keep the original description in the workbook.
 - Remember the main and additional tags independently. If only additional tags are remembered, prefill those on the next match and require the user to choose a main tag. Split tags apply to the combined row only.
+- Prefilled defaults start checked. Uncheck a tag to keep it on the current row and stop prefilling it for future matches.
 - Use one extra sheet named `Vendor Tags` to store the tag list and each vendor's main and additional tag defaults. Both lists start empty. When creating a workbook for a new year, copy the sheet from the most recent earlier workbook in the same output folder if one exists.
 - Every tag can have an optional user-selected color. Offer a clickable color picker when creating or editing a tag. Use the main tag's color on the transaction's **Main Tag** cell and show each additional tag's color on its chip in the app. Use assigned colors in the corresponding chart where Excel supports them.
 - Provide a **Manage vendor tags** screen to update defaults for future imports. Existing transaction rows keep their assigned tags.
@@ -71,7 +84,7 @@ Every action has a clickable control. Existing tags can be picked with the mouse
 | Tab / Shift+Tab | Move between controls |
 | Up / Down | Move through tag suggestions |
 | Enter | Select the highlighted suggestion or activate the focused button |
-| Ctrl+Enter | Save the tags and continue |
+| Ctrl+Enter | Save and continue, finish the split when focused in its panel, or finish the import |
 | Ctrl+Shift+D | Drop the current transaction and continue |
 | Ctrl+Shift+S | Start a split or add the current transaction to it |
 | Ctrl+Shift+V | Expand or collapse the split stash |
