@@ -1,5 +1,6 @@
 """Desktop interface for the Revolut spending importer."""
 
+import os
 from pathlib import Path
 import tkinter as tk
 from tkinter import colorchooser, filedialog, messagebox, ttk
@@ -7,16 +8,17 @@ from zipfile import BadZipFile
 
 from openpyxl.utils.exceptions import InvalidFileException
 
-from reports import ReportStore
-from spending import Catalog, ImportSession, Tags, read_statement
+from reports import MONTHS, ReportStore, yearly_reports
+from spending import Catalog, ImportSession, Tags, cash_row, read_statement
 
 
 SURFACE = "#FFFFFF"
-BACKGROUND = "#F3F6FA"
-INK = "#172842"
-MUTED = "#53657E"
-ACCENT = "#2563EB"
-LINE = "#D7E0ED"
+BACKGROUND = "#F0F4F5"
+INK = "#142A2E"
+MUTED = "#50666B"
+ACCENT = "#086C64"
+LINE = "#D1DEDF"
+TINT = "#E7F4F0"
 FILE_ERRORS = (OSError, ValueError, BadZipFile, InvalidFileException)
 
 
@@ -27,15 +29,21 @@ def configure_style(root):
     style.configure(".", font=("Segoe UI", 10), foreground=INK, background=BACKGROUND)
     style.configure("Panel.TFrame", background=SURFACE)
     style.configure("Panel.TLabel", background=SURFACE)
-    style.configure("Title.TLabel", font=("Segoe UI", 21, "bold"))
-    style.configure("Heading.TLabel", background=SURFACE, font=("Segoe UI", 15, "bold"))
-    style.configure("Amount.TLabel", background=SURFACE, font=("Segoe UI", 19, "bold"))
+    style.configure("Banner.TFrame", background=INK)
+    style.configure("Title.TLabel", background=INK, foreground=SURFACE, font=("Segoe UI", 24, "bold"))
+    style.configure("Heading.TLabel", background=SURFACE, font=("Segoe UI", 18, "bold"))
+    style.configure("Field.TLabel", background=SURFACE, font=("Segoe UI", 10, "bold"))
+    style.configure("Date.TFrame", background=TINT)
+    style.configure("Date.TLabel", background=TINT, foreground=INK, font=("Segoe UI", 12, "bold"))
+    style.configure("Time.TLabel", background=TINT, foreground=ACCENT, font=("Segoe UI", 12, "bold"))
+    style.configure("Amount.TLabel", background=SURFACE, font=("Segoe UI", 25, "bold"))
     style.configure("Muted.TLabel", foreground=MUTED)
     style.configure("PanelMuted.TLabel", foreground=MUTED, background=SURFACE)
     style.configure("TButton", padding=(12, 7), background=SURFACE, bordercolor=LINE, focusthickness=2)
-    style.map("TButton", background=[("active", "#EAF0FA")], bordercolor=[("focus", ACCENT)])
-    style.configure("Primary.TButton", background=ACCENT, foreground=SURFACE, bordercolor=ACCENT)
-    style.map("Primary.TButton", background=[("disabled", LINE), ("active", "#164CC7"), ("!disabled", ACCENT)],
+    style.map("TButton", background=[("active", TINT)], bordercolor=[("focus", ACCENT)])
+    style.configure("Primary.TButton", background=ACCENT, foreground=SURFACE, bordercolor=ACCENT,
+                    font=("Segoe UI", 10, "bold"))
+    style.map("Primary.TButton", background=[("disabled", LINE), ("active", "#07544E"), ("!disabled", ACCENT)],
               foreground=[("disabled", MUTED), ("!disabled", SURFACE)], bordercolor=[("focus", INK)])
     style.configure("Panel.TCheckbutton", background=SURFACE, padding=2)
     style.map("Panel.TCheckbutton", background=[("active", SURFACE)], focuscolor=[("focus", ACCENT)])
@@ -43,6 +51,9 @@ def configure_style(root):
     style.map("TEntry", bordercolor=[("focus", ACCENT)])
     style.configure("TCombobox", padding=5)
     style.configure("Horizontal.TProgressbar", background=ACCENT, troughcolor=LINE, bordercolor=LINE)
+    style.configure("Treeview", rowheight=25, background=SURFACE, fieldbackground=SURFACE)
+    style.configure("Treeview.Heading", background=TINT, foreground=INK, font=("Segoe UI", 9, "bold"))
+    style.map("Treeview", background=[("selected", ACCENT)], foreground=[("selected", SURFACE)])
 
 
 def modal(parent, title):
@@ -208,12 +219,12 @@ class TagEditor(ttk.Frame):
         self.additional = []
         self.draft_colors = {}
         self.checked = {}
-        ttk.Label(self, text="Main tag", style="Panel.TLabel").pack(anchor="w")
+        ttk.Label(self, text="Main tag", style="Field.TLabel").pack(anchor="w")
         self.main_picker = TagPicker(self, self.names, lambda text: self.add(text, main=True))
         self.main_picker.pack(fill="x", pady=(4, 0))
         self.main_chip = ttk.Frame(self, style="Panel.TFrame")
         self.main_chip.pack(fill="x", pady=(3, 7))
-        ttk.Label(self, text="Additional tags", style="Panel.TLabel").pack(anchor="w")
+        ttk.Label(self, text="Additional tags", style="Field.TLabel").pack(anchor="w")
         self.extra_picker = TagPicker(self, self.names, lambda text: self.add(text, main=False))
         self.extra_picker.pack(fill="x", pady=(4, 0))
         viewport = ttk.Frame(self, style="Panel.TFrame")
@@ -280,6 +291,21 @@ class TagEditor(ttk.Frame):
         second = self.extra_picker.close()
         return first or second
 
+    def draft(self):
+        return (
+            self.main, self.additional.copy(), self.draft_colors.copy(),
+            {tag: state.get() for tag, state in self.checked.items()},
+            self.main_picker.query.get(), self.extra_picker.query.get(),
+        )
+
+    def restore_draft(self, draft):
+        self.main, self.additional, self.draft_colors, checked, main_query, extra_query = draft
+        self.checked = {tag: tk.BooleanVar(self, value) for tag, value in checked.items()}
+        self.main_picker.query.set(main_query)
+        self.extra_picker.query.set(extra_query)
+        self.close_suggestions()
+        self.render()
+
     def selection(self):
         main = self.catalog.canonical(self.main) if self.main else ""
         extra = tuple(dict.fromkeys(self.catalog.canonical(tag) for tag in self.additional))
@@ -313,7 +339,7 @@ class TagEditor(ttk.Frame):
     def chip(self, parent, tag, main):
         row = ttk.Frame(parent, style="Panel.TFrame")
         row.pack(fill="x", pady=1)
-        color = self.catalog.colors.get(tag, self.draft_colors.get(tag, "")) or "#E5EEFF"
+        color = self.catalog.colors.get(tag, self.draft_colors.get(tag, "")) or TINT
         rgb = [int(color[i:i + 2], 16) for i in (1, 3, 5)]
         foreground = INK if sum(c * w for c, w in zip(rgb, (.299, .587, .114))) >= 150 else SURFACE
         tk.Label(row, text=tag, background=color, foreground=foreground, padx=7, pady=3,
@@ -344,6 +370,7 @@ class ProcessingWindow:
         self.session = session
         self.original = original
         self.complete = complete
+        self.history = []
         self.window = window = modal(parent, "Review statement")
         self.split_open = False
         self.split_description = tk.StringVar(window)
@@ -358,14 +385,20 @@ class ProcessingWindow:
 
         self.progress_text = ttk.Label(main, style="PanelMuted.TLabel")
         self.progress_text.pack(anchor="w")
-        self.progress = ttk.Progressbar(main, maximum=session.total)
-        self.progress.pack(fill="x", pady=(6, 12))
+        self.progress = ttk.Progressbar(main, maximum=session.total, length=200)
+        self.progress.pack(fill="x", pady=(6, 14))
+        self.date_band = ttk.Frame(main, style="Date.TFrame", padding=(10, 7))
+        self.date_band.pack(fill="x", pady=(0, 10))
+        self.transaction_date = ttk.Label(self.date_band, style="Date.TLabel")
+        self.transaction_date.pack(side="left")
+        self.transaction_time = ttk.Label(self.date_band, style="Time.TLabel")
+        self.transaction_time.pack(side="right", padx=(8, 0))
         self.description = ttk.Label(main, style="Heading.TLabel", wraplength=440)
         self.description.pack(anchor="w")
         self.metadata = ttk.Label(main, style="PanelMuted.TLabel")
         self.metadata.pack(anchor="w", pady=(4, 0))
         self.amount = ttk.Label(main, style="Amount.TLabel")
-        self.amount.pack(anchor="w", pady=(2, 8))
+        self.amount.pack(anchor="w", pady=(1, 10))
         self.editor = TagEditor(main, session.catalog, self.update_buttons, remember=True)
         self.notice = ttk.Label(main, style="PanelMuted.TLabel", wraplength=430)
 
@@ -378,6 +411,8 @@ class ProcessingWindow:
         primary = ttk.Frame(self.footer, style="Panel.TFrame")
         primary.pack(fill="x")
         ttk.Button(primary, text="Cancel import", command=self.cancel).pack(side="left")
+        self.back_button = ttk.Button(secondary, text="Back", command=self.back)
+        self.back_button.pack(side="left", padx=(0, 5))
         self.drop_button = ttk.Button(secondary, text="Drop transaction", command=self.drop)
         self.drop_button.pack(side="left")
         self.split_button = ttk.Button(secondary, command=self.add_to_split)
@@ -389,26 +424,29 @@ class ProcessingWindow:
         split_header = ttk.Frame(split, style="Panel.TFrame")
         split_header.pack(fill="x")
         ttk.Label(split_header, text="Split stash", style="Heading.TLabel").pack(side="left")
-        ttk.Button(split_header, text="Collapse", command=self.toggle_stash).pack(side="right")
+        ttk.Button(split_header, text="Close panel", command=self.toggle_stash).pack(side="right")
         self.net = ttk.Label(split, style="Amount.TLabel")
         self.net.pack(anchor="w", pady=(4, 6))
-        list_frame = ttk.Frame(split, style="Panel.TFrame")
+        self.split_content = content = ttk.Frame(split, style="Panel.TFrame")
+        list_frame = ttk.Frame(content, style="Panel.TFrame")
         list_frame.pack(fill="x")
-        self.stash_list = ttk.Treeview(list_frame, columns=("amount",), show="tree headings", height=4, selectmode="browse")
+        self.stash_list = ttk.Treeview(list_frame, columns=("when", "amount"), show="tree headings", height=4, selectmode="browse")
         self.stash_list.heading("#0", text="Transaction")
+        self.stash_list.heading("when", text="Date and time")
         self.stash_list.heading("amount", text="Amount")
-        self.stash_list.column("#0", width=215, minwidth=80)
-        self.stash_list.column("amount", width=110, minwidth=85, anchor="e", stretch=False)
+        self.stash_list.column("#0", width=195, minwidth=75)
+        self.stash_list.column("when", width=140, minwidth=110)
+        self.stash_list.column("amount", width=103, minwidth=85, anchor="e", stretch=False)
         scrollbar = ttk.Scrollbar(list_frame, orient="vertical", command=self.stash_list.yview)
         self.stash_list.configure(yscrollcommand=scrollbar.set)
         scrollbar.pack(side="right", fill="y")
         self.stash_list.pack(side="left", fill="x", expand=True)
-        ttk.Button(split, text="Return selected to queue", command=self.remove_from_split).pack(anchor="w", pady=(4, 8))
-        ttk.Label(split, text="Split description", style="Panel.TLabel").pack(anchor="w")
-        ttk.Entry(split, textvariable=self.split_description).pack(fill="x", pady=(3, 8))
-        self.split_editor = TagEditor(split, session.catalog, self.update_buttons)
+        ttk.Button(content, text="Return selected to queue", command=self.remove_from_split).pack(anchor="w", pady=(4, 8))
+        ttk.Label(content, text="Split description", style="Field.TLabel").pack(anchor="w")
+        ttk.Entry(content, textvariable=self.split_description).pack(fill="x", pady=(3, 8))
+        self.split_editor = TagEditor(content, session.catalog, self.update_buttons)
         self.split_editor.pack(fill="x")
-        split_footer = ttk.Frame(split, style="Panel.TFrame")
+        split_footer = ttk.Frame(content, style="Panel.TFrame")
         split_footer.pack(side="bottom", fill="x")
         ttk.Button(split_footer, text="Cancel split", command=self.cancel_split).pack(side="left")
         self.finish_split_button = ttk.Button(split_footer, text="Finish split", style="Primary.TButton", command=self.finish_split)
@@ -418,11 +456,12 @@ class ProcessingWindow:
         window.bind("<Escape>", self.escape)
         window.bind("<Return>", activate_focused)
         window.bind("<Control-Return>", self.primary_shortcut)
+        window.bind("<Alt-Left>", self.back)
         window.bind("<Control-Shift-D>", lambda _: self.drop())
         window.bind("<Control-Shift-S>", lambda _: self.add_to_split())
         window.bind("<Control-Shift-V>", lambda _: self.toggle_stash())
         self.show_current()
-        center(window, parent, 650, 710)
+        center(window, parent, 650, 745)
         self.focus_current()
 
     def update_buttons(self):
@@ -430,6 +469,24 @@ class ProcessingWindow:
         self.save_button.state(["!disabled"] if item and item.amount < 0 and self.editor.main else ["disabled"])
         self.finish_split_button.state(["!disabled"] if self.session.stash and self.split_editor.main else ["disabled"])
         self.finish_button.state(["disabled"] if self.session.stash else ["!disabled"])
+        self.back_button.state(["!disabled"] if self.history else ["disabled"])
+
+    def checkpoint(self):
+        return (
+            self.session.checkpoint(), self.editor.draft(), self.split_editor.draft(),
+            self.split_description.get(),
+        )
+
+    def back(self, _=None):
+        if self.history:
+            state, draft, split_draft, description = self.history.pop()
+            self.session.restore(state)
+            self.show_current()
+            self.editor.restore_draft(draft)
+            self.split_editor.restore_draft(split_draft)
+            self.split_description.set(description)
+            self.focus_current()
+        return "break"
 
     def show_current(self):
         session = self.session
@@ -448,9 +505,12 @@ class ProcessingWindow:
             self.drop_button.pack(side="left")
             self.split_button.pack(side="left", padx=5)
             self.split_button.configure(text="Add to split" if session.stash else "Split")
+            self.date_band.pack(fill="x", pady=(0, 10), before=self.description)
+            self.transaction_date.configure(text=f"{item.when:%A, %d %B %Y}")
+            self.transaction_time.configure(text=f"{item.when:%H:%M}")
             self.description.configure(text=item.description)
             label = "Incoming" if item.amount > 0 else "Outgoing"
-            self.metadata.configure(text=f"{item.when:%Y-%m-%d}  ·  {label}")
+            self.metadata.configure(text=label)
             self.amount.configure(text=money(item.amount, item.currency, signed=True))
             if item.amount < 0:
                 self.editor.pack(fill="x", before=self.footer)
@@ -459,6 +519,7 @@ class ProcessingWindow:
                 self.notice.configure(text="Drop this incoming transaction or use it to offset a payment in a split.")
                 self.notice.pack(anchor="w", before=self.footer)
         else:
+            self.date_band.pack_forget()
             for button in (self.drop_button, self.split_button, self.save_button):
                 button.pack_forget()
             self.finish_button.pack(side="right")
@@ -469,9 +530,9 @@ class ProcessingWindow:
         if session.stash:
             self.stash_button.configure(text=f"Split stash ({len(session.stash)})")
             self.stash_button.pack(anchor="w", pady=(0, 7), before=self.footer.winfo_children()[1])
-            self.update_stash()
         else:
             self.stash_button.pack_forget()
+        self.update_stash()
         self.update_buttons()
 
     def focus_current(self):
@@ -488,11 +549,15 @@ class ProcessingWindow:
     def update_stash(self):
         self.stash_list.delete(*self.stash_list.get_children())
         for i, item in enumerate(self.session.stash):
-            self.stash_list.insert("", "end", iid=str(i), text=f"{item.when:%m-%d}  {item.description}",
-                                   values=(money(item.amount, item.currency, signed=True),))
+            self.stash_list.insert("", "end", iid=str(i), text=item.description,
+                                   values=(f"{item.when:%a %d %b, %H:%M}", money(item.amount, item.currency, signed=True)))
         if self.session.stash:
             net = money(self.session.net_spending, self.session.stash[0].currency)
             self.net.configure(text=f"Net spending  {net}")
+            self.split_content.pack(fill="both", expand=True)
+        else:
+            self.net.configure(text="No transactions in the stash")
+            self.split_content.pack_forget()
 
     def show_stash(self, opened):
         if opened == self.split_open:
@@ -511,7 +576,7 @@ class ProcessingWindow:
         self.window.geometry(f"{width}x{self.window.winfo_height()}+{max(0, x)}+{self.window.winfo_y()}")
 
     def toggle_stash(self):
-        if self.session.stash:
+        if self.session.stash or self.split_open:
             self.show_stash(not self.split_open)
             if self.split_open:
                 self.split_editor.main_picker.entry.focus_set()
@@ -520,16 +585,17 @@ class ProcessingWindow:
 
     def advance(self):
         self.show_current()
-        self.show_stash(bool(self.session.stash and not self.session.current))
         self.focus_current()
 
     def save_current(self):
         if self.session.current and self.session.current.amount < 0 and self.editor.main:
+            self.history.append(self.checkpoint())
             self.session.save_transaction(*self.editor.selection())
             self.advance()
 
     def drop(self):
         if self.session.current:
+            self.history.append(self.checkpoint())
             self.session.drop()
             self.advance()
 
@@ -538,52 +604,55 @@ class ProcessingWindow:
         if not item:
             return
         first = not self.session.stash
+        checkpoint = self.checkpoint()
         try:
             self.session.add_to_split()
         except ValueError as error:
             messagebox.showinfo("Split stash", str(error), parent=self.window)
             return
+        self.history.append(checkpoint)
         if first:
-            self.split_description.set(item.description)
+            self.split_description.set("Split")
         self.show_current()
-        self.show_stash(first or not self.session.current)
+        if first:
+            self.show_stash(True)
         self.focus_current()
 
     def remove_from_split(self):
         selected = self.stash_list.selection()
         if selected:
+            self.history.append(self.checkpoint())
             index = int(selected[0])
             self.session.remove_from_split(index)
-            if self.session.stash and index == 0:
-                self.split_description.set(self.session.stash[0].description)
             if not self.session.stash:
                 self.split_editor.reset()
-            self.show_stash(bool(self.session.stash))
             self.show_current()
             self.focus_current()
 
     def cancel_split(self):
+        self.history.append(self.checkpoint())
         self.session.cancel_split()
         self.split_editor.reset()
         self.advance()
 
     def finish_split(self):
         if self.session.stash and self.split_editor.main:
+            self.history.append(self.checkpoint())
             tags, _, colors = self.split_editor.selection()
             self.session.finish_split(self.split_description.get(), tags, colors)
             self.split_editor.reset()
             # Finishing the stash leaves the current transaction's draft intact.
-            self.show_stash(False)
             if self.session.current:
                 self.stash_button.pack_forget()
                 self.split_button.configure(text="Split")
+                self.update_stash()
             else:
                 self.show_current()
             self.focus_current()
 
     def primary_shortcut(self, _):
         focus = self.window.focus_get()
-        if self.split_open and focus and str(focus).startswith(str(self.split_panel) + "."):
+        if self.session.stash and self.split_open and focus and str(focus).startswith(str(self.split_panel) + "."):
             self.finish_split()
         elif self.session.current:
             self.save_current()
@@ -601,11 +670,15 @@ class ProcessingWindow:
     def finish(self):
         if self.session.current or self.session.stash:
             return
+        saved_count = len(self.store.source_keys)
         try:
             self.store.save(
                 self.session.rows, self.original, self.session.catalog, vendor_changes=self.session.vendor_changes,
             )
         except FILE_ERRORS as error:
+            if saved_count != len(self.store.source_keys):
+                self.history.clear()
+                self.update_buttons()
             file_error(self.window, error)
             return
         self.window.destroy()
@@ -719,23 +792,101 @@ class ManageWindow:
         return "break"
 
 
+class CashWindow:
+    def __init__(self, parent, store, complete):
+        self.store = store
+        self.complete = complete
+        self.catalog = Catalog()
+        for year in sorted(store.catalogs):
+            self.catalog.colors.update(store.catalogs[year].colors)
+        self.window = window = modal(parent, "Add cash transaction")
+        panel = ttk.Frame(window, style="Panel.TFrame", padding=18)
+        panel.pack(fill="both", expand=True, padx=14, pady=14)
+        ttk.Label(panel, text="Cash transaction", style="Heading.TLabel").pack(anchor="w")
+        fields = ttk.Frame(panel, style="Panel.TFrame")
+        fields.pack(fill="x", pady=(12, 12))
+        fields.columnconfigure((0, 1), weight=1, uniform="cash")
+        self.amount = tk.StringVar(window)
+        self.when = tk.StringVar(window)
+        self.currency = tk.StringVar(window, "RON")
+        self.amount_entry = ttk.Entry(fields, textvariable=self.amount)
+        self.month = ttk.Combobox(fields, values=MONTHS, state="readonly")
+        self.month.bind("<<ComboboxSelected>>", self.update_button)
+        for label, entry, row, column in (
+            ("Amount", self.amount_entry, 0, 0),
+            ("Month", self.month, 0, 1),
+            ("Currency", ttk.Entry(fields, textvariable=self.currency), 2, 0),
+            ("Date (optional, YYYY-MM-DD)", ttk.Entry(fields, textvariable=self.when), 2, 1),
+        ):
+            ttk.Label(fields, text=label, style="Field.TLabel").grid(
+                row=row, column=column, padx=(0, 8), pady=(6, 2), sticky="w",
+            )
+            entry.grid(row=row + 1, column=column, padx=(0, 8), sticky="ew")
+        self.editor = TagEditor(panel, self.catalog, self.update_button)
+        actions = ttk.Frame(panel, style="Panel.TFrame")
+        actions.pack(side="bottom", fill="x", pady=(10, 0))
+        ttk.Button(actions, text="Close", command=window.destroy).pack(side="left")
+        self.save_button = ttk.Button(actions, text="Save cash transaction", style="Primary.TButton", command=self.save)
+        self.save_button.pack(side="right")
+        self.status = ttk.Label(panel, style="PanelMuted.TLabel")
+        self.status.pack(side="bottom", anchor="w")
+        self.editor.pack(fill="x")
+        self.amount.trace_add("write", self.update_button)
+        self.update_button()
+        window.bind("<Return>", activate_focused)
+        window.bind("<Control-Return>", lambda _: self.save_button.invoke())
+        window.bind("<Escape>", self.escape)
+        center(window, parent, 620, 635)
+        self.amount_entry.focus_set()
+
+    def update_button(self, *_):
+        ready = self.amount.get().strip() and self.editor.main and self.month.current() >= 0
+        self.save_button.state(["!disabled"] if ready else ["disabled"])
+
+    def save(self):
+        tags, _, colors = self.editor.selection()
+        try:
+            row = cash_row(self.when.get(), self.amount.get(), self.currency.get(), tags, month=self.month.current() + 1)
+            before = self.store.catalog_for(row.when.year)
+            after = before.copy()
+            for tag in (tags.main, *tags.additional):
+                after.colors.setdefault(tag, colors.get(tag, self.catalog.colors.get(tag, "")))
+            self.store.save([row], before, after)
+        except FILE_ERRORS as error:
+            file_error(self.window, error)
+            return
+        self.catalog.colors.update(after.colors)
+        self.amount.set("")
+        self.editor.reset()
+        self.status.configure(text=f"Saved {money(row.amount, row.currency)} · {row.when:%Y-%m-%d}")
+        self.amount_entry.focus_set()
+        self.complete(row)
+
+    def escape(self, _):
+        if not self.editor.close_suggestions():
+            self.window.destroy()
+        return "break"
+
+
 class App:
     def __init__(self, root):
         self.root = root
         self.folder = Path.cwd()
         self.statement = None
         root.title("Revolut Monthly Spending")
-        root.geometry("650x400")
-        root.minsize(510, 365)
+        root.geometry("690x440")
+        root.minsize(580, 400)
         root.configure(background=BACKGROUND)
         configure_style(root)
         body = ttk.Frame(root, padding=24)
         body.pack(fill="both", expand=True)
-        ttk.Label(body, text="Revolut Monthly Spending", style="Title.TLabel").pack(anchor="w")
+        banner = ttk.Frame(body, style="Banner.TFrame", padding=(18, 15))
+        banner.pack(fill="x")
+        ttk.Label(banner, text="Revolut Monthly Spending", style="Title.TLabel").pack(anchor="w")
         input_panel = ttk.Frame(body, style="Panel.TFrame", padding=15)
         input_panel.pack(fill="x", pady=(14, 12))
-        ttk.Label(input_panel, text="Revolut statement", style="Panel.TLabel").grid(row=0, column=0, sticky="w")
-        ttk.Label(input_panel, text="Report folder", style="Panel.TLabel").grid(row=2, column=0, sticky="w", pady=(10, 0))
+        ttk.Label(input_panel, text="Revolut statement", style="Field.TLabel").grid(row=0, column=0, sticky="w")
+        ttk.Label(input_panel, text="Report folder", style="Field.TLabel").grid(row=2, column=0, sticky="w", pady=(10, 0))
         self.statement_label = ttk.Label(input_panel, text="Choose a Revolut Excel export", style="PanelMuted.TLabel", wraplength=380)
         self.statement_label.grid(row=1, column=0, sticky="w")
         self.folder_label = ttk.Label(input_panel, text=str(self.folder), style="PanelMuted.TLabel", wraplength=380)
@@ -746,12 +897,15 @@ class App:
         controls = ttk.Frame(body)
         controls.pack(fill="x")
         ttk.Button(controls, text="Manage vendor tags", command=self.manage).pack(side="left")
+        ttk.Button(controls, text="Add cash transaction", command=self.add_cash).pack(side="left", padx=(5, 0))
         self.begin = ttk.Button(controls, text="Review transactions", style="Primary.TButton", command=self.start)
         self.begin.pack(side="right")
         self.begin.state(["disabled"])
+        ttk.Button(body, text="Open yearly report", command=self.open_report).pack(anchor="w", pady=(5, 0))
         self.status = ttk.Label(body, style="Muted.TLabel", wraplength=550)
         self.status.pack(anchor="w", pady=(14, 0))
         root.bind("<Control-o>", lambda _: self.pick_statement())
+        root.bind("<Control-n>", lambda _: self.add_cash())
         root.bind("<Return>", activate_focused)
 
     def pick_statement(self):
@@ -796,20 +950,54 @@ class App:
 
         ProcessingWindow(self.root, store, session, original, complete)
 
+    def add_cash(self):
+        try:
+            store = ReportStore(self.folder)
+        except FILE_ERRORS as error:
+            file_error(self.root, error)
+            return
+
+        def complete(row):
+            amount = money(row.amount, row.currency)
+            self.status.configure(text=f"Cash transaction saved · {amount} · {row.when:%Y-%m-%d}")
+
+        CashWindow(self.root, store, complete)
+
     def manage(self):
         try:
             store = ReportStore(self.folder)
         except FILE_ERRORS as error:
             file_error(self.root, error)
             return
-        years = sorted(store.catalogs, reverse=True)
-        if not years:
+        if not store.catalogs:
             self.status.configure(text="Import a statement to create the first tag list.")
             return
-        if len(years) == 1:
-            ManageWindow(self.root, store, years[0])
+        self.choose_report_year(store.catalogs, "Manage vendor tags", lambda year: ManageWindow(self.root, store, year))
+
+    def open_report(self):
+        try:
+            reports = yearly_reports(self.folder)
+        except OSError as error:
+            file_error(self.root, error)
             return
-        window = modal(self.root, "Choose a workbook")
+        if not reports:
+            self.status.configure(text="No yearly reports in this folder. Import a statement or add a cash transaction first.")
+            return
+
+        def open_file(year):
+            try:
+                os.startfile(reports[year])
+            except OSError as error:
+                messagebox.showerror("Could not open yearly report", str(error), parent=self.root)
+
+        self.choose_report_year(reports, "Open yearly report", open_file)
+
+    def choose_report_year(self, years, title, on_select):
+        years = sorted(years, reverse=True)
+        if len(years) == 1:
+            on_select(years[0])
+            return
+        window = modal(self.root, title)
         panel = ttk.Frame(window, padding=16)
         panel.pack(fill="both", expand=True)
         ttk.Label(panel, text="Report year").pack(anchor="w")
@@ -820,7 +1008,7 @@ class App:
         def open_workbook():
             selected = int(year.get())
             window.destroy()
-            ManageWindow(self.root, store, selected)
+            on_select(selected)
 
         ttk.Button(panel, text="Open", style="Primary.TButton", command=open_workbook).pack(side="right")
         window.bind("<Escape>", lambda _: window.destroy())

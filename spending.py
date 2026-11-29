@@ -7,6 +7,7 @@ from decimal import Decimal, InvalidOperation
 from hashlib import sha256
 import json
 import re
+from uuid import uuid4
 
 from openpyxl import load_workbook
 from openpyxl.utils.datetime import from_excel
@@ -61,6 +62,38 @@ class SpendingRow:
     currency: str
     tags: Tags
     source_keys: tuple[str, ...]
+
+
+def cash_row(date_text, amount_text, currency, tags, *, month):
+    if month not in range(1, 13):
+        raise ValueError("Select a month.")
+    date_text = date_text.strip()
+    today = date.today()
+    try:
+        if date_text:
+            when = datetime.strptime(date_text, "%Y-%m-%d")
+        else:
+            day = today.day if month == today.month else 1
+            when = datetime(today.year, month, day)
+        if when.year < 1900:
+            raise ValueError
+    except ValueError as error:
+        raise ValueError("Enter a date in YYYY-MM-DD format from 1900 onward, or leave it blank.") from error
+    if when.month != month:
+        raise ValueError("The date must be in the selected month.")
+
+    raw_amount = amount_text.strip().replace(",", ".")
+    if not re.fullmatch(r"(?:\d+(?:\.\d+)?|\.\d+)", raw_amount):
+        raise ValueError("Enter a positive cash amount.")
+    amount = Decimal(raw_amount)
+    if not 0 < float(amount) < 1e308:
+        raise ValueError("Enter a positive cash amount within Excel's numeric range.")
+    currency = currency.strip().upper()
+    if not re.fullmatch(r"[A-Z]{3}", currency):
+        raise ValueError("Enter a three-letter currency code, such as RON.")
+    if not tags.main:
+        raise ValueError("Select a main tag.")
+    return SpendingRow(when, "Cash", amount, currency, tags, (f"cash:{uuid4().hex}",))
 
 
 def read_date(value, epoch):
@@ -147,6 +180,20 @@ class ImportSession:
         self.stash = []
         self.dropped = 0
 
+    def checkpoint(self):
+        return (
+            tuple(self.pending), tuple(self.stash), len(self.rows), self.dropped,
+            self.catalog.colors.copy(), {year: rules.copy() for year, rules in self.vendor_changes.items()},
+        )
+
+    def restore(self, checkpoint):
+        pending, stash, row_count, self.dropped, colors, vendor_changes = checkpoint
+        self.pending = deque(pending)
+        self.stash = list(stash)
+        del self.rows[row_count:]
+        self.catalog.colors = colors
+        self.vendor_changes = defaultdict(dict, vendor_changes)
+
     @property
     def current(self):
         return self.pending[0] if self.pending else None
@@ -196,7 +243,7 @@ class ImportSession:
         first = self.stash[0]
         self.catalog.colors.update(colors)
         self.rows.append(SpendingRow(
-            first.when, description.strip() or first.description, self.net_spending, first.currency,
+            first.when, description.strip() or "Split", self.net_spending, first.currency,
             tags, tuple(item.key for item in self.stash),
         ))
         self.stash.clear()
