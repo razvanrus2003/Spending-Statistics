@@ -16,6 +16,34 @@ Choose a statement and a report folder, then select **Review transactions**. Clo
 
 Select **Open yearly report** to open a workbook from the selected report folder. If the folder contains reports for multiple years, choose the year to open.
 
+## Rebuild the Windows executable
+
+Close the app, then run this from the project folder in PowerShell with Python 3.11 or newer installed with Tcl/Tk support.
+
+```powershell
+powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\rebuild-exe.ps1
+```
+
+Each run builds the current source and replaces `dist\Spending-Statistics.exe` after the build succeeds. The script sets up `.venv` and installs the build dependencies as needed. Open the updated EXE from `dist` when the script finishes.
+
+## Screenshots
+
+![Main window with an example Revolut statement and report folder selected](docs/screenshots/main-window.png)
+
+The main window lets you select a statement and report folder, start a review, manage tags, or add a cash expense.
+
+![Transaction review showing an outgoing coffee purchase with two remembered tags](docs/screenshots/transaction-review.png)
+
+Review one transaction at a time. Here the app has prefilled the **Coffee** and **Takeaway** tags for a known vendor.
+
+![Split stash showing a 120 RON payment and 40 RON reimbursement](docs/screenshots/split-stash.png)
+
+The split stash combines a payment and reimbursement into 80 RON of net spending while you continue reviewing the statement.
+
+![Cash transaction form filled in with a 24 RON expense and two tags](docs/screenshots/cash-transaction.png)
+
+Enter a cash expense directly in the yearly report by choosing its amount, month, currency, and tags.
+
 ## Monthly workflow
 
 1. Open the app and choose a Revolut `.xlsx` statement using the file picker.
